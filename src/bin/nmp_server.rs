@@ -1,3 +1,13 @@
+/// # env variables required to be set:
+/// - NMP_KEY
+/// - NMP_MSG_TITLE
+/// - NMP_MSG
+/// - NMP_MQTT_BROKER_IP
+/// - NMP_MQTT_BROKER_USER
+/// - NMP_MQTT_BROKER_PASSWORD
+/// - NMP_MQTT_EVENT
+/// 
+
 use std::io::Error;
 use std::io::ErrorKind::InvalidData;
 use std::path::Path;
@@ -49,10 +59,10 @@ fn load_message() -> Message {
             let msg = "NMP_MSG";
             match env::var(msg) {
                 Ok(msgval) => {
-                    let title_len: u32 = title.len().try_into().expect("message too large for len to fit into u32");
+                    let title_len: u32 = val.len().try_into().expect("message too large for len to fit into u32");
                     let msg_len: u32 = msgval.len().try_into().expect("message too large for len to fit into u32");
                     return Message { 
-                        title: title.to_string(),
+                        title: val.to_string(),
                         title_len: title_len,
                         message: msgval.to_string(),
                         message_len: msg_len,
@@ -187,7 +197,7 @@ async fn handle_client(mut socket: TcpStream, key: Arc<String>, message: Arc<Mes
     message_packet.extend(&message.title_len.to_be_bytes());
     message_packet.extend(message.title.as_bytes());
     message_packet.extend(&message.message_len.to_be_bytes());
-    message_packet.extend(message.title.as_bytes());
+    message_packet.extend(message.message.as_bytes());
     let mut mqttoptions = MqttOptions::new("nmp_server", mqtt_creds.broker.to_string(), 1883);
     mqttoptions.set_keep_alive(Duration::from_secs(5));
     mqttoptions.set_credentials(mqtt_creds.user.to_string(), mqtt_creds.password.to_string());

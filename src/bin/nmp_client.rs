@@ -89,7 +89,7 @@ fn main() -> std::io::Result<()>{
             let message_len = u32::from_be_bytes(message_len_bytes) as usize;
             let message = String::from_utf8_lossy(&buf[(title_len + 9)..(title_len + message_len + 9)]).to_string();
             println!("MESSAGE: {}\n{}", title, message);
-            //Command::new("notify-send").arg(title).arg(message).arg("--icon=dialog-information").status()?;
+            Command::new("notify-send").arg(title).arg(message).arg("--icon=dialog-information").status()?;
         } else if buf[0] == HEARTBEAT {
             println!("received heartbeat");
         } else {
