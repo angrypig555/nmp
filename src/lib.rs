@@ -7,4 +7,6 @@ pub static RESPONSE: u8 = 0x20;
 pub static OK: u8 = 0x21;
 pub static FAIL: u8 = 0xFF;
 pub static HEARTBEAT: u8 = 0x30;
+/// MESSAGE LAYOUT
+/// 0x35 - LEN - TITLE - LEN - MESSAGE
 pub static MESSAGE: u8 = 0x35;

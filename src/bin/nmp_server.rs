@@ -5,10 +5,25 @@ use std::{f32::consts::E, fs::File};
 use std::{env, fs};
 use std::sync::Arc;
 use hmac::digest::Key;
-use nmp::{FAIL, GREET, NONCE, RESPONSE, OK};
+use nmp::{FAIL, GREET, MESSAGE, NONCE, OK, RESPONSE};
 use nmp::apikey::{self, generate_key, generate_nonce, server_verify_auth_hmac_sha256};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS};
+use tokio::time::Duration;
+struct Message {
+    title: String,
+    title_len: u32,
+    message: String,
+    message_len: u32,
+}
+
+struct MqttCredentials {
+    broker: String,
+    user: String,
+    password: String,
+    event: String,
+}
 
 fn load_key() -> String{
     let env_var = "NMP_KEY";
@@ -27,10 +42,103 @@ fn load_key() -> String{
     }
 }
 
+fn load_message() -> Message {
+    let title = "NMP_MSG_TITLE";
+    match env::var(title) {
+        Ok(val) => {
+            let msg = "NMP_MSG";
+            match env::var(msg) {
+                Ok(msgval) => {
+                    let title_len: u32 = title.len().try_into().expect("message too large for len to fit into u32");
+                    let msg_len: u32 = msgval.len().try_into().expect("message too large for len to fit into u32");
+                    return Message { 
+                        title: title.to_string(),
+                        title_len: title_len,
+                        message: msgval.to_string(),
+                        message_len: msg_len,
+                    }
+                }
+                Err(e) => {
+                    panic!("{e}\nenvironment variable NMP_MSG not set")
+                }
+            }
+        }
+        Err(e) => {
+            panic!("{e}\nenvironment variable NMP_MSG_TITLE not set")
+        }
+    }
+}
+
+fn load_mqtt_credentials() -> MqttCredentials {
+    let broker_env = "NMP_MQTT_BROKER_IP";
+    let user_env = "NMP_MQTT_BROKER_USER";
+    let pass_env = "NMP_MQTT_BROKER_PASSWORD";
+    let event_env = "NMP_MQTT_EVENT";
+    let broker_ip;
+    let broker_user;
+    let broker_pass;
+    let broker_event;
+    match env::var(broker_env) {
+        Ok(val) => {
+            let secret_path = Path::new(&val);
+            if secret_path.exists() && secret_path.is_file() {
+                broker_ip = fs::read_to_string(secret_path).expect("failed to read secret");
+            } else {
+                broker_ip = val;
+            }
+        }
+        Err(e) => {
+            panic!("{e}\nenvironment variable NMP_MQTT_BROKER_IP not set")
+        }
+    }
+    match env::var(user_env) {
+        Ok(val) => {
+            let secret_path = Path::new(&val);
+            if secret_path.exists() && secret_path.is_file() {
+                broker_user = fs::read_to_string(secret_path).expect("failed to read secret");
+            } else {
+                broker_user = val;
+            }
+        }
+        Err(e) => {
+            panic!("{e}\nenvironment variable NMP_MQTT_BROKER_USER not set")
+        }
+    }
+    match env::var(pass_env) {
+        Ok(val) => {
+            let secret_path = Path::new(&val);
+            if secret_path.exists() && secret_path.is_file() {
+                broker_pass = fs::read_to_string(secret_path).expect("failed to read secret");
+            } else {
+                broker_pass = val;
+            }
+        }
+        Err(e) => {
+            panic!("{e}\nenvironment variable NMP_MQTT_BROKER_IP not set")
+        }
+    }
+    match env::var(event_env) {
+        Ok(val) => {
+            let secret_path = Path::new(&val);
+            if secret_path.exists() && secret_path.is_file() {
+                broker_event = fs::read_to_string(secret_path).expect("failed to read secret");
+            } else {
+                broker_event = val;
+            }
+        }
+        Err(e) => {
+            panic!("{e}\nenvironment variable NMP_MQTT_EVENT not set")
+        }
+    }
+    MqttCredentials { broker: broker_ip, user: broker_user, password: broker_pass, event: broker_event }
+}
+
 #[tokio::main]
 async fn main() -> std::io::Result<()>{
     println!("nmp server");
     let key = Arc::new(load_key());
+    let message = Arc::new(load_message());
+    let mqtt_creds = Arc::new(load_mqtt_credentials());
     println!("loaded api key");
     let addr = "0.0.0.0:9451";
     let listener = TcpListener::bind(addr).await?;
@@ -39,8 +147,10 @@ async fn main() -> std::io::Result<()>{
         let (sock, addr) = listener.accept().await?;
         println!("new connection from {addr}");
         let key_clone = key.clone();
+        let message_clone = message.clone();
+        let mqtt_creds_clone = mqtt_creds.clone();
         tokio::spawn(async move {
-            if let Err(e) = handle_client(sock, key_clone).await {
+            if let Err(e) = handle_client(sock, key_clone, message_clone, mqtt_creds_clone).await {
                 eprintln!("CONNECTION ERROR: {addr}, {e}");
             }
         });
@@ -48,7 +158,7 @@ async fn main() -> std::io::Result<()>{
     Ok(())
 }
 
-async fn handle_client(mut socket: TcpStream, key: Arc<String>) -> std::io::Result<()> {
+async fn handle_client(mut socket: TcpStream, key: Arc<String>, message: Arc<Message>, mqtt_creds: Arc<MqttCredentials>) -> std::io::Result<()> {
     let mut buf = [0u8; 1024];
     socket.read(&mut buf).await?;
     if buf[0] != GREET {
@@ -70,6 +180,26 @@ async fn handle_client(mut socket: TcpStream, key: Arc<String>) -> std::io::Resu
     } else {
         println!("client succesfully authenticated!");
         socket.write_all(&[OK]).await?;
+    }
+    println!("connecting to mqtt broker");
+    let mut message_packet:Vec<u8> = Vec::new();
+    message_packet.push(MESSAGE);
+    message_packet.extend(&message.title_len.to_be_bytes());
+    message_packet.extend(message.title.as_bytes());
+    message_packet.extend(&message.message_len.to_be_bytes());
+    message_packet.extend(message.title.as_bytes());
+    let mut mqttoptions = MqttOptions::new("nmp_server", mqtt_creds.broker.to_string(), 1883);
+    mqttoptions.set_keep_alive(Duration::from_secs(5));
+    mqttoptions.set_credentials(mqtt_creds.user.to_string(), mqtt_creds.password.to_string());
+    let (mut client, mut eventloop) = AsyncClient::new(mqttoptions, 10);
+    client.subscribe(mqtt_creds.event.to_string(), QoS::AtMostOnce).await.unwrap();
+    while let Ok(notification) = eventloop.poll().await {
+        if let Event::Incoming(Packet::Publish(msg)) = notification {
+            if msg.topic == mqtt_creds.event.to_string() {
+                println!("received event, notifying client");
+                socket.write_all(&message_packet).await?;
+            }
+        }
     }
     Ok(())
 }

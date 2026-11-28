@@ -6,13 +6,22 @@ use std::io::Write;
 use std::path::Path;
 use std::net::TcpStream;
 use std::io::Read;
+use std::process::Command;
 
 use nmp::GREET;
+use nmp::HEARTBEAT;
+use nmp::MESSAGE;
 use nmp::NONCE;
 
 use nmp::OK;
 use nmp::RESPONSE;
 use nmp::apikey::client_auth_hmac_sha256;
+
+#[cfg(windows)]
+compile_error!("The NMP client currently only works on linux due to notify-send");
+
+#[cfg(target_os = "macos")]
+compile_error!("The NMP client currently only works on linux due to notify-send");
 
 fn load_key() -> String{
     let env_var = "NMP_KEY";
@@ -30,6 +39,7 @@ fn load_key() -> String{
         }
     }
 }
+
 
 fn main() -> std::io::Result<()>{
     println!("nmp client");
@@ -66,6 +76,25 @@ fn main() -> std::io::Result<()>{
         println!("failed challenge, invalid api key");
     } else {
         println!("authenticated succesfully");
+    }
+    Command::new("notify-send").arg("NMP").arg("Connected succesfully").arg("--icon=dialog-information").status()?;
+    loop {
+        stream.read(&mut buf)?;
+        if buf[0] == MESSAGE {
+            println!("received message");
+            let title_len_bytes: [u8; 4] = buf[1..5].try_into().map_err(|_| Error::new(InvalidData, "len not long enough"))?;
+            let title_len = u32::from_be_bytes(title_len_bytes) as usize;
+            let title = String::from_utf8_lossy(&buf[5..(title_len + 5)]).to_string();
+            let message_len_bytes: [u8; 4] = buf[(title_len + 5)..(title_len + 9)].try_into().map_err(|_| Error::new(InvalidData, "len not long enough"))?;
+            let message_len = u32::from_be_bytes(message_len_bytes) as usize;
+            let message = String::from_utf8_lossy(&buf[(title_len + 9)..(title_len + message_len + 9)]).to_string();
+            println!("MESSAGE: {}\n{}", title, message);
+            //Command::new("notify-send").arg(title).arg(message).arg("--icon=dialog-information").status()?;
+        } else if buf[0] == HEARTBEAT {
+            println!("received heartbeat");
+        } else {
+            return Err(Error::new(InvalidData, "Received invalid byte"))
+        }
     }
     Ok(())
 }
