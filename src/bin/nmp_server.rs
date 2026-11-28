@@ -1,3 +1,4 @@
+use std::fs::read;
 /// # env variables required to be set:
 /// - NMP_KEY
 /// - NMP_MSG_TITLE
@@ -15,7 +16,7 @@ use std::{f32::consts::E, fs::File};
 use std::{env, fs};
 use std::sync::Arc;
 use hmac::digest::Key;
-use nmp::{FAIL, GREET, HEARTBEAT, MESSAGE, NONCE, OK, RESPONSE};
+use nmp::{BYE, FAIL, GREET, HEARTBEAT, MESSAGE, NONCE, OK, RESPONSE};
 use nmp::apikey::{self, generate_key, generate_nonce, server_verify_auth_hmac_sha256};
 use tokio::net::tcp::OwnedReadHalf;
 use tokio::net::tcp::OwnedWriteHalf;
@@ -24,6 +25,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS};
 use tokio::time::{self, Duration};
 use tokio::sync::Mutex;
+use tokio::signal::unix::{signal, SignalKind};
 
 struct Message {
     title: String,
@@ -45,7 +47,7 @@ fn load_key() -> String{
         Ok(val) => {
             let secret_path = Path::new(&val);
             if secret_path.exists() && secret_path.is_file() {
-                return fs::read_to_string(secret_path).expect("failed to read secret");
+                return fs::read_to_string(secret_path).expect("failed to read secret").trim_end_matches(['\r', '\n']).to_string();
             } else {
                 return val
             }
@@ -96,7 +98,7 @@ fn load_mqtt_credentials() -> MqttCredentials {
         Ok(val) => {
             let secret_path = Path::new(&val);
             if secret_path.exists() && secret_path.is_file() {
-                broker_ip = fs::read_to_string(secret_path).expect("failed to read secret");
+                broker_ip = fs::read_to_string(secret_path).expect("failed to read secret").trim_end_matches(['\r', '\n']).to_string();
             } else {
                 broker_ip = val;
             }
@@ -109,7 +111,7 @@ fn load_mqtt_credentials() -> MqttCredentials {
         Ok(val) => {
             let secret_path = Path::new(&val);
             if secret_path.exists() && secret_path.is_file() {
-                broker_user = fs::read_to_string(secret_path).expect("failed to read secret");
+                broker_user = fs::read_to_string(secret_path).expect("failed to read secret").trim_end_matches(['\r', '\n']).to_string();
             } else {
                 broker_user = val;
             }
@@ -122,20 +124,20 @@ fn load_mqtt_credentials() -> MqttCredentials {
         Ok(val) => {
             let secret_path = Path::new(&val);
             if secret_path.exists() && secret_path.is_file() {
-                broker_pass = fs::read_to_string(secret_path).expect("failed to read secret");
+                broker_pass = fs::read_to_string(secret_path).expect("failed to read secret").trim_end_matches(['\r', '\n']).to_string();
             } else {
                 broker_pass = val;
             }
         }
         Err(e) => {
-            panic!("{e}\nenvironment variable NMP_MQTT_BROKER_IP not set")
+            panic!("{e}\nenvironment variable NMP_MQTT_BROKER_PASSWORD not set")
         }
     }
     match env::var(event_env) {
         Ok(val) => {
             let secret_path = Path::new(&val);
             if secret_path.exists() && secret_path.is_file() {
-                broker_event = fs::read_to_string(secret_path).expect("failed to read secret");
+                broker_event = fs::read_to_string(secret_path).expect("failed to read secret").trim_end_matches(['\r', '\n']).to_string();
             } else {
                 broker_event = val;
             }
@@ -157,17 +159,31 @@ async fn main() -> std::io::Result<()>{
     let addr = "0.0.0.0:9451";
     let listener = TcpListener::bind(addr).await?;
     println!("listening on {addr}");
+    let mut sigterm = signal(SignalKind::terminate())?;
+    let mut sigint = signal(SignalKind::interrupt())?;
     loop {
-        let (sock, addr) = listener.accept().await?;
-        println!("new connection from {addr}");
-        let key_clone = key.clone();
-        let message_clone = message.clone();
-        let mqtt_creds_clone = mqtt_creds.clone();
-        tokio::spawn(async move {
-            if let Err(e) = handle_client(sock, key_clone, message_clone, mqtt_creds_clone).await {
-                eprintln!("CONNECTION ERROR: {addr}, {e}");
+        tokio::select! {
+            res = listener.accept() => {
+                let (sock, addr) = res?;
+                println!("new connection from {addr}");
+                let key_clone = key.clone();
+                let message_clone = message.clone();
+                let mqtt_creds_clone = mqtt_creds.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = handle_client(sock, key_clone, message_clone, mqtt_creds_clone).await {
+                        eprintln!("CONNECTION ERROR: {addr}, {e}");
+                    }
+                });
             }
-        });
+            _ = sigterm.recv() => {
+                println!("received SIGTERM, shutting down");
+                break;
+            }
+            _ = sigint.recv() => {
+                println!("received SIGINT, shutting down");
+                break;
+            }
+        }
     }
     Ok(())
 }
@@ -212,8 +228,25 @@ async fn handle_client(mut socket: TcpStream, key: Arc<String>, message: Arc<Mes
                 eprintln!("heartbeat failed {err}");
                 break;
             }
+            drop(guard);
             let mut buf2 = [0u8; 2];
             let mut readguard = heartbeat_reader.lock().await;
+            match time::timeout(Duration::from_secs(5), readguard.read_exact(&mut buf2)).await {
+                Ok(Ok(_)) if buf2[0] == OK => {
+                    println!("heartbeat succseful!");
+                }
+                Ok(Ok(_)) => {
+                    eprintln!("heartbeat failed, invalid byte");
+                    break;
+                }
+                Ok(Err(e)) => {
+                    eprintln!("failed to read socket (heartbeat) {e}");
+                }
+                Err(_) => {
+                    eprintln!("heartbeat failed, timed out");
+                    break;
+                }
+            }/* 
             if let Err(e) = readguard.read(&mut buf2).await {
                 eprintln!("faield to read socket {e}");
                 break;
@@ -224,6 +257,7 @@ async fn handle_client(mut socket: TcpStream, key: Arc<String>, message: Arc<Mes
             } else if buf2[0] == OK {
                 println!("heartbeat succesful!");
             }
+            */
         }
     });
 
@@ -248,5 +282,15 @@ async fn handle_client(mut socket: TcpStream, key: Arc<String>, message: Arc<Mes
             }
         }
     }
+    let mut guard = writer.lock().await;
+    guard.write_all(&[BYE]).await?;
+    drop(guard);
+    heartbeat_task.abort();
+    let _ = heartbeat_task.await;
+    drop(client);
+    drop(eventloop);
+    drop(reader);
+    drop(writer);
+    println!("client handler exiting...");
     Ok(())
 }

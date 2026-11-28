@@ -1,0 +1,17 @@
+[Unit]
+Description=NMP Desktop Notification Client
+After=network-online.target graphical-session.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/nmp_client
+# Optional: load client environment variables from a file (no quotes around values)
+# EnvironmentFile=%h/.config/nmp/client.env
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+[Install]
+WantedBy=default.target

@@ -12,7 +12,7 @@ use nmp::GREET;
 use nmp::HEARTBEAT;
 use nmp::MESSAGE;
 use nmp::NONCE;
-
+use nmp::BYE;
 use nmp::OK;
 use nmp::RESPONSE;
 use nmp::apikey::client_auth_hmac_sha256;
@@ -93,6 +93,9 @@ fn main() -> std::io::Result<()>{
         } else if buf[0] == HEARTBEAT {
             println!("received heartbeat");
             stream.write_all(&[OK])?;
+        } else if buf[0] == BYE {
+            eprintln!("remote server shut down, exiting");
+            Command::new("notify-send").arg("NMP").arg("Remote server shut down, exiting").arg("--icon=application-exit-symbolic").arg("--urgency=critical").status()?;
         } else {
             return Err(Error::new(InvalidData, "Received invalid byte"))
         }
