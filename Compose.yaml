@@ -1,0 +1,6 @@
+services:
+  nmp:
+    image: angrypig555/nmp
+    ports:
+      - "9451:9451"
+    restart: unless-stopped

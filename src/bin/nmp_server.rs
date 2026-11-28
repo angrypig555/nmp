@@ -18,11 +18,12 @@ use hmac::digest::Key;
 use nmp::{FAIL, GREET, HEARTBEAT, MESSAGE, NONCE, OK, RESPONSE};
 use nmp::apikey::{self, generate_key, generate_nonce, server_verify_auth_hmac_sha256};
 use tokio::net::tcp::OwnedReadHalf;
+use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS};
 use tokio::time::{self, Duration};
-use std::sync::Mutex;
+use tokio::sync::Mutex;
 
 struct Message {
     title: String,
@@ -211,11 +212,17 @@ async fn handle_client(mut socket: TcpStream, key: Arc<String>, message: Arc<Mes
                 eprintln!("heartbeat failed {err}");
                 break;
             }
-            let mut buf2: [u8; 2];
-
+            let mut buf2 = [0u8; 2];
+            let mut readguard = heartbeat_reader.lock().await;
+            if let Err(e) = readguard.read(&mut buf2).await {
+                eprintln!("faield to read socket {e}");
+                break;
+            }
             if buf2[0] != OK {
                 eprintln!("heartbeat failed (no response timeout)");
                 break;
+            } else if buf2[0] == OK {
+                println!("heartbeat succesful!");
             }
         }
     });
@@ -236,7 +243,8 @@ async fn handle_client(mut socket: TcpStream, key: Arc<String>, message: Arc<Mes
         if let Event::Incoming(Packet::Publish(msg)) = notification {
             if msg.topic == mqtt_creds.event.to_string() {
                 println!("received event, notifying client");
-                socket.write_all(&message_packet).await?;
+                let mut guard = writer.lock().await;
+                guard.write_all(&message_packet).await?;
             }
         }
     }
