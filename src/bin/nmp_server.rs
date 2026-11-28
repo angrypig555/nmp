@@ -220,7 +220,8 @@ async fn handle_client(mut socket: TcpStream, key: Arc<String>, message: Arc<Mes
     let heartbeat_task = tokio::spawn(async move {
         let mut interval = time::interval(Duration::from_secs(30));
         interval.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
-
+        let max_fail = 5;
+        let mut failed = 0;
         loop {
             interval.tick().await;
             let mut guard = heartbeat_writer.lock().await;
@@ -234,6 +235,10 @@ async fn handle_client(mut socket: TcpStream, key: Arc<String>, message: Arc<Mes
             match time::timeout(Duration::from_secs(5), readguard.read_exact(&mut buf2)).await {
                 Ok(Ok(_)) if buf2[0] == OK => {
                     println!("heartbeat succseful!");
+                    if failed > 0 {
+                        println!("resetting fail counter to 0");
+                        failed = 0;
+                    }
                 }
                 Ok(Ok(_)) => {
                     eprintln!("heartbeat failed, invalid byte");
@@ -243,8 +248,11 @@ async fn handle_client(mut socket: TcpStream, key: Arc<String>, message: Arc<Mes
                     eprintln!("failed to read socket (heartbeat) {e}");
                 }
                 Err(_) => {
-                    eprintln!("heartbeat failed, timed out");
-                    break;
+                    failed += 1;
+                    eprintln!("heartbeat failed, timed out {failed}/{max_fail}");
+                    if failed == max_fail {
+                        eprintln!("max fails reached, exiting");
+                    }
                 }
             }/* 
             if let Err(e) = readguard.read(&mut buf2).await {
