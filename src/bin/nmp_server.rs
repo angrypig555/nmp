@@ -15,12 +15,15 @@ use std::{f32::consts::E, fs::File};
 use std::{env, fs};
 use std::sync::Arc;
 use hmac::digest::Key;
-use nmp::{FAIL, GREET, MESSAGE, NONCE, OK, RESPONSE};
+use nmp::{FAIL, GREET, HEARTBEAT, MESSAGE, NONCE, OK, RESPONSE};
 use nmp::apikey::{self, generate_key, generate_nonce, server_verify_auth_hmac_sha256};
+use tokio::net::tcp::OwnedReadHalf;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS};
-use tokio::time::Duration;
+use tokio::time::{self, Duration};
+use std::sync::Mutex;
+
 struct Message {
     title: String,
     title_len: u32,
@@ -191,6 +194,32 @@ async fn handle_client(mut socket: TcpStream, key: Arc<String>, message: Arc<Mes
         println!("client succesfully authenticated!");
         socket.write_all(&[OK]).await?;
     }
+    let (reader, writer) = socket.into_split();
+    let writer: Arc<Mutex<OwnedWriteHalf>> = Arc::new(Mutex::new(writer));
+    let reader: Arc<Mutex<OwnedReadHalf>> = Arc::new(Mutex::new(reader));
+
+    let heartbeat_writer = Arc::clone(&writer);
+    let heartbeat_reader = Arc::clone(&reader);
+    let heartbeat_task = tokio::spawn(async move {
+        let mut interval = time::interval(Duration::from_secs(30));
+        interval.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+
+        loop {
+            interval.tick().await;
+            let mut guard = heartbeat_writer.lock().await;
+            if let Err(err) = guard.write_all(&[HEARTBEAT]).await {
+                eprintln!("heartbeat failed {err}");
+                break;
+            }
+            let mut buf2: [u8; 2];
+
+            if buf2[0] != OK {
+                eprintln!("heartbeat failed (no response timeout)");
+                break;
+            }
+        }
+    });
+
     println!("connecting to mqtt broker");
     let mut message_packet:Vec<u8> = Vec::new();
     message_packet.push(MESSAGE);

@@ -1,0 +1,6 @@
+.gitignore
+LICENSE
+*.sh
+.env
+README.md
+target/

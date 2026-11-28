@@ -92,6 +92,7 @@ fn main() -> std::io::Result<()>{
             Command::new("notify-send").arg(title).arg(message).arg("--icon=dialog-information").status()?;
         } else if buf[0] == HEARTBEAT {
             println!("received heartbeat");
+            stream.write_all(&[OK])?;
         } else {
             return Err(Error::new(InvalidData, "Received invalid byte"))
         }
